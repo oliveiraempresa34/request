@@ -1,0 +1,452 @@
+# Documentação da API
+
+Este arquivo documenta os endpoints HTTP sob `src/app/api/*` e `src/app/admin/api/*`.
+
+- Tipo de conteúdo: JSON (salvo indicação de multipart/form-data em uploads).
+- Datas: string ISO-8601 (UTC).
+- Erros: `{ "error": string }` com status HTTP apropriado.
+- Autenticação: Supabase Auth via cookies (SSR) e tokens no cliente. Alguns endpoints retornam `access_token` e `refresh_token` para inicializar o `@supabase/supabase-js` no navegador logo após login/registro.
+
+## Autenticação e Sessão
+
+- O estado de login é mantido por cookies do Supabase. O middleware Next sincroniza cookies no SSR.
+- A API de Admin exige que as requisições sejam feitas pelo host de admin (veja abaixo). Alguns endpoints também exigem que o usuário seja admin da aplicação (`profiles.is_admin = true`).
+
+### Host Admin
+
+- Variável de ambiente: `ADMIN_HOST` (ex.: `admin.localhost`, `admin.seudominio.com`).
+- Requisições nesse host são reescritas para o namespace `/admin`. Opcionalmente, pode haver Basic Auth se `ADMIN_BASIC_AUTH_USER`/`ADMIN_BASIC_AUTH_PASS` estiverem definidos.
+- A maioria dos endpoints `/admin/api/*` valida o Host e rejeita quando diferente do `ADMIN_HOST`.
+
+### Modelo de Visibilidade de Posts
+
+- Posts possuem `status: 'pending' | 'approved' | 'rejected'`.
+- Policies de RLS permitem ler o post apenas quando `status='approved'` ou quando o solicitante é o autor.
+- Interações (curtir/salvar/comentar/quotar) são bloqueadas em posts não aprovados (exceto para o autor).
+- Posts criados por administradores já nascem `approved`.
+
+---
+
+## Autenticação
+
+### POST /api/auth/register
+Cria usuário e inicia sessão. Username: 3–30 caracteres `[a-z0-9_]`.
+
+Request
+```json
+{ "name":"Jane Doe", "username":"janedoe", "email":"jane@example.com", "password":"secret123" }
+```
+
+Response 201
+```json
+{ "user": {"id":"uuid","email":"jane@example.com","name":"Jane Doe","username":"janedoe"}, "access_token": "...", "refresh_token": "..." }
+```
+
+### POST /api/auth/login
+```json
+{ "email":"jane@example.com", "password":"secret123" }
+```
+
+Response 200 (resumo)
+```json
+{ "user": {"id":"uuid","email":"jane@example.com","name":"Jane Doe","username":"janedoe"}, "access_token": "...", "refresh_token": "..." }
+```
+
+### POST /api/auth/logout
+```json
+{ "success": true }
+```
+
+### GET /api/auth/me
+```json
+{ "user": {"id":"uuid","email":"jane@example.com","name":"Jane","username":"janedoe","createdAt":"2024-01-01T12:00:00Z"} }
+```
+
+---
+
+## Bootstrap
+
+### GET /api/bootstrap
+Retorna um snapshot para o usuário atual (perfil, posts, conversas, notificações, eventos, followingIds, savedPostIds).
+
+Response 200 (resumo)
+```json
+{ "user": {"id":"uuid","username":"janedoe","_count":{"following":2,"followers":3}}, "posts": [...], "conversations": [...], "notifications": [...], "unreadNotifications": 1, "events": [...], "followingIds": ["..."], "savedPostIds": ["..."] }
+```
+
+---
+
+## Perfil
+
+### PATCH /api/profile
+Atualiza o perfil do usuário autenticado.
+
+Request (qualquer subconjunto)
+```json
+{ "name":"Jane D.", "username":"jane_d", "bio":"Sobre mim", "avatar":"https://...", "coverPhoto":"https://..." }
+```
+
+Response 200
+```json
+{ "user": {"id":"uuid","name":"Jane D.","username":"jane_d","email":"jane@example.com"} }
+```
+
+---
+
+## Posts
+
+### GET /api/posts
+Lista até 50 posts visíveis ao usuário (aprovados ou de autoria do solicitante).
+
+Response 200 (resumo)
+```json
+{ "posts": [ { "id":"uuid", "content":"...", "imageUrl":null, "author": {"id":"uuid","name":"Jane","username":"janedoe"}, "_count": {"likes":0, "comments":0} } ] }
+```
+
+### POST /api/posts
+Cria um post. Usuários não-admin: `status='pending'` até aprovação no painel; admins: `approved`.
+
+Request
+```json
+{ "content":"Hello world", "imageUrl": null, "location": null }
+```
+
+Response 201 (resumo)
+```json
+{ "post": { "id":"uuid", "content":"Hello world", "imageUrl":null, "author": {"id":"uuid","name":"..."}, "_count": {"likes":0,"comments":0} } }
+```
+
+### GET /api/posts/{id}
+Retorna um post com comentários e quoted post (se houver).
+
+### PATCH /api/posts/{id}
+Atualiza conteúdo/localização/imagem (autor ou admin). Admin pode ajustar `like_count`.
+```json
+{ "content":"Texto editado", "location":"SP" }
+```
+
+### DELETE /api/posts/{id}
+Remove o post (somente autor).
+
+### POST /api/posts/{id}/like
+Alterna like. 403 se o post não for aprovado e não for do autor.
+```json
+{ "liked": true }
+```
+
+### POST /api/posts/{id}/save
+Alterna salvar. Mesmas regras de visibilidade do like.
+```json
+{ "saved": true }
+```
+
+### POST /api/posts/{id}/quote
+Cria quote. 403 se o post original não for aprovado e não for do autor.
+```json
+{ "content":"Minhas ideias", "imageUrl": null, "location": null }
+```
+
+### POST /api/posts/{id}/comments
+Cria um comentário. 403 se o post não for aprovado e não for do autor.
+```json
+{ "content":"Legal!" }
+```
+
+Response 201 (resumo)
+```json
+{ "comment": { "id":"uuid", "content":"Legal!", "_count": {"likes":0, "replies":0} } }
+```
+
+### PATCH /api/comments/{id}
+```json
+{ "content": "Comentário editado" }
+```
+
+### DELETE /api/comments/{id}
+Remove o comentário (autor).
+
+### POST /api/comments/{id}/like
+```json
+{ "liked": true }
+```
+
+### POST /api/comments/{id}/save
+```json
+{ "saved": true }
+```
+
+### POST /api/comments/{id}/replies
+```json
+{ "content": "Respondendo..." }
+```
+
+### GET /api/comments/{id}/replies
+```json
+{ "replies": [ { "id":"uuid", "content":"..." } ] }
+```
+
+---
+
+## Mensagens
+
+### GET /api/messages
+Lista conversas (preview da última mensagem e contadores de não lidas).
+
+### GET /api/messages/{userId}
+Busca a conversa e marca como lidas as mensagens recebidas não lidas (batch).
+
+Response 200 (resumo)
+```json
+{ "user": {"id":"uuid","name":"...","username":"..."}, "messages": [ { "id":"uuid", "content":"Oi", "senderId":"...", "receiverId":"...", "read": true, "createdAt":"..." } ] }
+```
+
+### POST /api/messages/{userId}
+Envia mensagem.
+```json
+{ "content":"Olá" }
+```
+
+### DELETE /api/messages/{userId}
+Apaga todas as mensagens entre os dois usuários.
+
+---
+
+## Notificações
+
+### GET /api/notifications
+Lista notificações do usuário.
+
+### POST /api/notifications/mark-read
+Marca todas ou uma notificação como lida.
+```json
+{ "notificationId":"uuid" }
+```
+
+### POST /api/notifications/clear
+Apaga todas as notificações.
+
+### DELETE /api/notifications/{id}
+Apaga uma notificação.
+
+---
+
+## Eventos
+
+### GET /api/events
+Lista eventos com contagem de participantes.
+
+### POST /api/events
+Cria evento.
+```json
+{ "title":"Photo Walk", "description":"Centro", "location":"SP", "date":"2025-01-31", "time":"18:00", "imageUrl":null, "category":"community", "maxAttendees":50 }
+```
+
+### GET /api/events/{id}
+Detalhes do evento + participantes.
+
+### POST /api/events/{id}/attend
+Alterna presença. Respeita capacidade máxima.
+```json
+{ "attending": true, "message": "Presença confirmada" }
+```
+
+---
+
+## Trending
+
+### GET /api/trending[?category=cat]
+Lista itens em alta.
+
+Response 200 (resumo)
+```json
+{ "items": [ { "id":"uuid", "title":"...", "type":"event", "category":"...", "imageUrl": null, "viewerCount": 0 } ] }
+```
+
+### POST /api/trending (apenas admin)
+Cria item (exige usuário autenticado admin).
+```json
+{ "title":"Evento X", "description":"...", "type":"event|post|external", "category":"music", "imageUrl":null, "viewerCount":0, "participantCount":0, "startDate":null, "endDate":null, "isFeatured":false, "displayOrder":0, "externalUrl":null }
+```
+
+### GET/PUT/DELETE /api/trending/{id} (apenas admin)
+Gerencia um item específico.
+
+---
+
+## Busca
+
+### GET /api/search?q=termo
+Busca usuários e posts.
+```json
+{ "users": [ {"id":"uuid","name":"...","username":"..."} ], "posts": [ {"id":"uuid","content":"...","author": {"id":"...","username":"..."}, "createdAt":"..."} ] }
+```
+
+### GET /admin/api/search?q=termo
+Busca admin (usuários, posts, conversas) no host admin.
+
+---
+
+## Uploads
+
+### POST /api/upload  (multipart/form-data)
+Envia imagem/áudio/vídeo para Cloudflare R2. Requer autenticação.
+
+- Campo: `file`
+- Imagens (≤ 5MB): jpeg, jpg, png, gif, webp
+- Áudio/Vídeo (≤ 10MB): mp3, mpeg, wav, mp4, webm, quicktime, ogg
+
+Response 200
+```json
+{ "url": "https://media.example.com/images/2025/01/1738260000-abc123.jpg" }
+```
+
+Variante admin: `/admin/api/upload` (apenas host admin), mesmo contrato.
+
+---
+
+## Vídeos
+
+### GET /api/videos?limit=50&offset=0
+Lista posts que possuem URL de vídeo.
+```json
+{ "posts": [ { "id":"uuid", "content":"...", "image_url":"https://.../video.mp4", "author": {"id":"...","name":"...","username":"..."}, "like_count": 0 } ], "hasMore": true }
+```
+
+---
+
+## Seguir/Deixar de Seguir
+
+### POST /api/users/{id}/follow
+Alterna seguir/deixar de seguir.
+```json
+{ "following": true }
+```
+
+---
+
+## Novos Membros
+
+### GET /api/new-members
+Lista novos membros (30 dias) que optaram por aparecer.
+```json
+{ "members": [ { "id":"uuid", "name":"...", "username":"...", "bio":"...", "avatar": null, "joinedDays": 7 } ] }
+```
+
+---
+
+# Admin API (host admin)
+
+A maioria dos endpoints exige `Host` igual a `ADMIN_HOST`. Algumas ações também exigem que o usuário autenticado seja admin.
+
+## Admin: Posts
+
+### PATCH /admin/api/posts/{id}
+Atualiza post via Service Role (ignora RLS). Aceita: `content`, `image_url`, `location`, `like_count`, `created_at`, `status` ('pending'|'approved'|'rejected').
+```json
+{ "content":"Correção", "image_url": null, "status": "approved" }
+```
+Response 200
+```json
+{ "post": { "id":"uuid", "status":"approved" }, "success": true }
+```
+
+### DELETE /admin/api/posts/{id}
+Remove post (exige usuário autenticado admin).
+
+## Admin: Comentários
+### PATCH /admin/api/comments/{id}
+```json
+{ "content": "Atualizado", "like_count": 5 }
+```
+### DELETE /admin/api/comments/{id}
+Remove comentário.
+
+## Admin: Usuários
+### POST/PATCH /admin/api/users/{id}
+Atualiza campos do usuário (JSON ou form-data): `is_verified`, `is_admin`, `is_banned`, `can_post`, `can_message`, `show_in_new_members`, `name`, `username`, `bio`, `avatar`, `cover_photo`, `follower_count`, `following_count`, `created_at`.
+```json
+{ "is_admin": true, "is_verified": true, "bio": "Nova bio" }
+```
+### DELETE /admin/api/users/{id}
+Remove usuário.
+### POST /admin/api/users/{id}/followers
+```json
+{ "follower_id":"uuid", "action":"follow" }
+```
+
+## Admin: API Keys
+### GET /admin/api/api-keys
+Lista chaves (hash). 
+### POST /admin/api/api-keys
+Cria chave. A resposta inclui o valor plaintext apenas uma vez:
+```json
+{ "key": { "id":"uuid", "name":"Minha Chave", "created_at":"...", "api_key":"plaintext-guardar-com-segurança" } }
+```
+### PATCH /admin/api/api-keys/{id}/revoke
+Revoga a chave.
+
+## Admin: Mensagens
+### GET /admin/api/messages?user1={uuid}&user2={uuid}
+Busca mensagens entre dois usuários.
+### POST /admin/api/messages
+```json
+{ "content":"Aviso de moderação", "sender_id":"uuid1", "receiver_id":"uuid2" }
+```
+### PATCH /admin/api/messages/{id}
+Atualiza conteúdo da mensagem.
+### DELETE /admin/api/messages/{id}
+Remove mensagem.
+
+## Admin: Busca
+### GET /admin/api/search?q=termo
+Busca usuários, posts e conversas.
+
+---
+
+# API Externa (Ingestão)
+
+### POST /api/create
+Autenticação via header `X-API-Key: <plaintext-key>`. Suporta `action`:
+
+#### action = "create_user"
+Cria um perfil (não cria usuário de Auth). Garante username único. Suporta flag de admin.
+```json
+{ "action": "create_user", "user": { "username":"parceiro", "name":"Parceiro", "email":"partner@vendor.com", "verified": true, "is_admin": true } }
+```
+Response 200 (resumo)
+```json
+{ "message":"User created successfully", "user": { "id":"uuid", "username":"parceiro", "is_verified": true, "is_admin": true } }
+```
+
+#### action = "create_post"
+Cria um post (e comentários opcionais). Requer `post.user_id` existente em `profiles`.
+```json
+{ "action":"create_post", "post": { "user_id":"uuid", "text":"Corpo do post", "media": null, "likes": 5, "posted_at": "2025-01-01T10:00:00Z", "comments": [ { "author_id":"uuid-c1", "text":"First!" } ] } }
+```
+Response 200 (resumo)
+```json
+{ "message":"Post created successfully", "post": { "id":"uuid", "author_id":"uuid", "content":"Corpo do post", "like_count": 5, "comments": [ { "id":"uuid", "user_id":"uuid-c1", "content":"First!" } ] } }
+```
+
+Erros: 401 (API key inválida), 409 (username existente), 404 (autor não encontrado).
+
+---
+
+# Códigos de Status
+
+- 200 OK, 201 Created, 204 No Content
+- 400 Bad Request, 401 Unauthorized, 403 Forbidden, 404 Not Found
+- 500 Internal Server Error
+
+# Observações e Limites
+
+- Uploads: imagens ≤ 5MB; áudio/vídeo ≤ 10MB.
+- Menções `@username` disparam notificações quando o usuário existe.
+- Realtime (posts/likes/comments/messages/notifications) é parte do cliente; não faz parte do contrato HTTP.
+- Posts de não-admin iniciam como `pending` (visíveis só ao autor) até aprovação no painel Admin.
+
+# Segurança
+
+- API de Admin requer host admin; algumas ações exigem que o usuário autenticado seja admin.
+- API keys são armazenadas com hash; o plaintext aparece apenas uma vez na criação.
+- Endpoints server-side de admin usam Service Role (ignoram RLS). Nunca exponha essa chave no cliente.
